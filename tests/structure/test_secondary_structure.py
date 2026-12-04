@@ -7,6 +7,7 @@ from topos.structure.secondary_structure import (
     define_membrane_secondary_structure,
     define_soluble_secondary_structure,
     get_secondary_structure_annotations,
+    label_ss_groups,
     make_contiguous_group_labels,
     ss_domains_to_category,
 )
@@ -99,6 +100,44 @@ def test_ss_domains_to_category():
     assert out.iloc[3] == "unmodeled"
     assert pd.isna(out.iloc[4])
     assert out.iloc[5] == "coil"
+
+
+def test_label_ss_groups_restarts_on_each_chain():
+    ss_df = pd.DataFrame({
+        "chain": ["A", "A", "B"],
+        "sse": ["c", "a", "c"],
+    })
+    assert list(label_ss_groups(ss_df)) == ["c_1", "a_1", "c_1"]
+
+
+def test_membrane_domain_label_does_not_cross_chains():
+    residue_table = pd.DataFrame({
+        "chain": ["A", "A", "B", "B"],
+        "resi": [1, 2, 1, 2],
+        "pdbtm_region": ["side1", "side1", "side2", "side2"],
+        "pdbtm_region_detailed": ["side1_1", "side1_1", "side2_1", "side2_1"],
+    })
+    ss_df = pd.DataFrame({
+        "chain": ["A", "A", "B", "B"],
+        "resi": [1, 2, 1, 2],
+        "ss_group": ["c_1", "c_1", "c_1", "c_1"],
+    })
+    out = define_membrane_secondary_structure(residue_table, ss_df)
+    assert out["ss_domains"].tolist() == ["side1_1", "side1_1", "side2_1", "side2_1"]
+
+
+def test_soluble_short_group_does_not_merge_across_chains():
+    ss_df = pd.DataFrame({
+        "chain": ["A", "A", "A", "B", "B"],
+        "resi": [1, 2, 3, 1, 2],
+        "ss_group": ["c_1", "c_1", "b_1", "c_1", "c_1"],
+    })
+    residue_table = ss_df[["chain", "resi"]].copy()
+    out = define_soluble_secondary_structure(residue_table, ss_df)
+    assert out["ss_group"].tolist() == ["c_1", "c_1", "b_1", "c_1", "c_1"]
+    assert out["ss_domains"].tolist() == [
+        "coil_1", "coil_1", "beta-sheet_1", "coil_1", "coil_1",
+    ]
 
 
 def test_define_membrane_secondary_structure():

@@ -21,6 +21,7 @@ from topos.databases.sifts import UNIPROT_CONFIG_HINT, UniprotLookupError, resol
 from topos.membrane.estimate import estimate_membrane_parameters
 from topos.membrane.geometry import InsufficientTransmembraneHelices
 from topos.membrane.sides import (
+    geometric_side_regions,
     membrane_side_from_side_definition,
     membrane_side_from_tmbed_regions,
     membrane_side_from_tmbed_spans,
@@ -439,7 +440,7 @@ class Runner:
         return True
 
     def _assign_membrane_side_from_tmbed(self) -> None:
-        """Stamp absolute sides from TMbed inside/outside region labels."""
+        """Stamp absolute sides from estimate-path side1/side2 region labels."""
         residue_table = self.context.residue_table.copy()
         residue_table["membrane_side"] = membrane_side_from_tmbed_regions(residue_table)
         self.context.residue_table = residue_table
@@ -473,6 +474,10 @@ class Runner:
         )
         try:
             regions_df, tmatrix = estimate_membrane_parameters(self.context)
+            # TMbed reports inside/outside. Store those spans as side1/side2 so
+            # the region columns match the PDBTM path. membrane_side keeps the
+            # absolute labels, with side1 as Inside.
+            regions_df = geometric_side_regions(regions_df)
             self.context.extras["membrane_source"] = "tmbed_estimate"
             self._apply_membrane_annotation(regions_df, tmatrix, ss_df)
             self._assign_membrane_side_from_tmbed()

@@ -673,18 +673,20 @@ def test_runner_estimate_assigns_membrane_side_from_tmbed_regions(tmp_path, monk
         )
 
     assert r.context.extras.get("membrane_source") == "tmbed_estimate"
-    assert r.context.residue_table["pdbtm_region"].notna().all()
-    assert r.context.residue_table["ss_domains"].notna().any()
-    assert list(
-        r.context.residue_table.loc[
-            r.context.residue_table["resi_struct"] == 1, "membrane_side"
-        ]
-    ) == ["Inside"]
-    assert list(
-        r.context.residue_table.loc[
-            r.context.residue_table["resi_struct"] == 10, "membrane_side"
-        ]
-    ) == ["Outside"]
+    table = r.context.residue_table
+    assert table["pdbtm_region"].notna().all()
+    assert table["ss_domains"].notna().any()
+    inside = table.loc[table["resi_struct"] == 1]
+    outside = table.loc[table["resi_struct"] == 10]
+    assert list(inside["pdbtm_region"]) == ["side1"]
+    assert list(inside["membrane_side"]) == ["Inside"]
+    assert str(inside["pdbtm_region_detailed"].iloc[0]).startswith("side1_")
+    assert list(outside["pdbtm_region"]) == ["side2"]
+    assert list(outside["membrane_side"]) == ["Outside"]
+    assert str(outside["pdbtm_region_detailed"].iloc[0]).startswith("side2_")
+    labels = table["ss_domains"].dropna().astype(str)
+    assert not labels.str.startswith(("inside", "outside")).any()
+    assert set(table["pdbtm_region"]) <= {"side1", "side2", "transmembrane_helix", "unknown"}
 
 
 def test_runner_estimate_uses_orchestrator_with_canned_tmbed(tmp_path, monkeypatch):

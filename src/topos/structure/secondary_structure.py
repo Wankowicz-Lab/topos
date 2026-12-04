@@ -86,8 +86,22 @@ def get_secondary_structure_annotations(context: Context) -> pd.DataFrame:
     else:
         raise ValueError(f"Unknown secondary-structure backend: {backend}")
 
-    ss_df['ss_group'] = make_contiguous_group_labels(ss_df['sse'].tolist())
+    ss_df = ss_df.copy()
+    ss_df['ss_group'] = label_ss_groups(ss_df)
     return ss_df
+
+
+def label_ss_groups(ss_df: pd.DataFrame) -> pd.Series:
+    """Number contiguous secondary-structure runs independently on each chain.
+
+    The count restarts at each chain, so a coil at the end of one chain and a
+    coil at the start of the next do not share an id. Row order within a chain
+    is the order of ``ss_df``.
+    """
+    labels = pd.Series(index=ss_df.index, dtype=object)
+    for _, idx in ss_df.groupby("chain", sort=False).groups.items():
+        labels.loc[idx] = make_contiguous_group_labels(ss_df.loc[idx, "sse"].tolist())
+    return labels
 
 
 def _to_internal_sse(symbol: Any) -> str:
@@ -290,27 +304,28 @@ def define_membrane_secondary_structure(residue_table: pd.DataFrame, ss_df: pd.D
         'pdbtm_region_detailed',
     ].unique()
 
-    # Loop through each transmembrane helix region
+    # Group ids restart on each chain, so a region name is applied to one chain.
     for region in tm_regions:
-        # Get all secondary structure elements that overlap with this region
         region_count = region.rsplit('_', 1)[-1]
-        mask = residue_table['pdbtm_region_detailed'] == region
-        ss_in_region = residue_table.loc[mask, 'ss_group'].unique()
-
-        for ss in ss_in_region:
+        region_mask = residue_table['pdbtm_region_detailed'] == region
+        for chain, ss in _overlapping_chain_groups(residue_table, region_mask):
+            chain_mask = residue_table['chain'] == chain
+            ss_mask = chain_mask & (residue_table['ss_group'] == ss)
             # helices that overlap at all with the membrane region are part of TMD
-            if ss.startswith('a'):
-                residue_table.loc[residue_table['ss_group'] == ss, 'ss_domains'] = 'TMD_' + region_count
+            if str(ss).startswith('a'):
+                residue_table.loc[ss_mask, 'ss_domains'] = 'TMD_' + region_count
+                continue
 
             # loops or beta sheets that are completely contained within the membrane are part of TMD
-            else:
-                ss_mask = residue_table['ss_group'] == ss
-                ss_indices = np.where(ss_mask)[0]
-                mask_indices = np.where(mask)[0]
-
-                # check if ss is fully contained within the membrane region, ends inclusive
-                if ss_indices[0] >= mask_indices[0] and ss_indices[-1] <= mask_indices[-1]:
-                    residue_table.loc[ss_mask, 'ss_domains'] = 'TMD_' + region_count
+            ss_indices = np.where(ss_mask.to_numpy())[0]
+            mask_indices = np.where((region_mask & chain_mask).to_numpy())[0]
+            if (
+                len(ss_indices)
+                and len(mask_indices)
+                and ss_indices[0] >= mask_indices[0]
+                and ss_indices[-1] <= mask_indices[-1]
+            ):
+                residue_table.loc[ss_mask, 'ss_domains'] = 'TMD_' + region_count
 
     non_membrane_mask = (
         residue_table['pdbtm_region'].notna()
@@ -318,25 +333,51 @@ def define_membrane_secondary_structure(residue_table: pd.DataFrame, ss_df: pd.D
     )
     non_membrane = residue_table.loc[non_membrane_mask, 'pdbtm_region_detailed'].unique()
 
-    # loop through each non-membrane region
     for region in non_membrane:
-        # Get all secondary structure elements that overlap with this region
-        mask = residue_table['pdbtm_region_detailed'] == region
-        ss_in_region = residue_table.loc[mask, 'ss_group'].unique()
-
-        # loop through each secondary structure element in this region
-        for ss in ss_in_region:
-            # Get parts of this element that haven't been assigned to a TMD
-            ss_mask = residue_table['ss_group'] == ss
-            unassigned_mask = residue_table.loc[ss_mask, 'ss_domains'].isna()
-            ss_mask = ss_mask & unassigned_mask
-
-            # unassigned residues use the PDBTM detailed region as ss_domains
-            if np.sum(ss_mask) > 0:
+        region_mask = residue_table['pdbtm_region_detailed'] == region
+        for chain, ss in _overlapping_chain_groups(residue_table, region_mask):
+            # Unassigned residues of this stretch take the PDBTM region name.
+            ss_mask = (
+                (residue_table['chain'] == chain)
+                & (residue_table['ss_group'] == ss)
+                & residue_table['ss_domains'].isna()
+            )
+            if ss_mask.any():
                 residue_table.loc[ss_mask, 'ss_domains'] = region
 
     residue_table['ss_category'] = ss_domains_to_category(residue_table['ss_domains'])
     return residue_table
+
+
+def _overlapping_chain_groups(residue_table: pd.DataFrame, mask: pd.Series):
+    """Yield (chain, ss_group) pairs that overlap a region mask."""
+    pairs = residue_table.loc[mask, ['chain', 'ss_group']]
+    pairs = pairs[pairs['ss_group'].notna()].drop_duplicates()
+    return list(pairs.itertuples(index=False, name=None))
+
+
+def _merge_short_ss_groups(ss_df: pd.DataFrame, min_ss_length: int) -> pd.DataFrame:
+    """Merge a short group into the previous group when both neighbors share a type.
+
+    ``ss_df`` is one chain in residue order. The first and last groups stay.
+    """
+    ss_df = ss_df.copy()
+    counts = ss_df['ss_group'].value_counts()
+    short_ss_groups = counts[counts < min_ss_length].index.tolist()
+
+    for ss_group in short_ss_groups:
+        ss_mask = ss_df['ss_group'] == ss_group
+        ss_indices = np.where(ss_mask.to_numpy())[0]
+        if len(ss_indices) == 0:
+            continue
+
+        if ss_indices[0] > 0 and ss_indices[0] < len(ss_df) - 1:
+            previous_ss_group = ss_df.iloc[ss_indices[0] - 1]['ss_group']
+            subsequent_ss_group = ss_df.iloc[ss_indices[0] + 1]['ss_group']
+            if str(previous_ss_group).split('_')[0] == str(subsequent_ss_group).split('_')[0]:
+                ss_df.loc[ss_mask, 'ss_group'] = previous_ss_group
+                ss_df.loc[ss_df['ss_group'] == subsequent_ss_group, 'ss_group'] = previous_ss_group
+    return ss_df
 
 
 def define_soluble_secondary_structure(residue_table: pd.DataFrame, ss_df: pd.DataFrame, min_ss_length: int = 2) -> pd.DataFrame:
@@ -359,26 +400,17 @@ def define_soluble_secondary_structure(residue_table: pd.DataFrame, ss_df: pd.Da
         Input residue_table augmented with 'ss_group', 'ss_domains', and 'ss_category' columns
     """
     
-    # Get secondary structure groups less than min_ss_length
-    ss_group_counts = ss_df['ss_group'].value_counts()
-    short_ss_groups = ss_group_counts[ss_group_counts < min_ss_length].index.tolist()
+    # Short groups are merged within a chain. A one-residue coil at the end of
+    # one chain is not merged into the next chain.
+    if len(ss_df) == 0:
+        ss_df = ss_df.copy()
+    else:
+        parts = [
+            _merge_short_ss_groups(group, min_ss_length)
+            for _, group in ss_df.groupby('chain', sort=False)
+        ]
+        ss_df = pd.concat(parts).sort_index()
 
-    # Merge short ss groups into adjacent domains
-    for ss_group in short_ss_groups:
-        ss_mask = ss_df['ss_group'] == ss_group
-        ss_indices = np.where(ss_mask)[0]
-        if len(ss_indices) == 0:
-            continue
-
-        # Merge into previous domain if not first in chain or last in chain
-        if ss_indices[0] > 0 and ss_indices[0] < len(ss_df) - 1:
-            # Get adjacent ss groups
-            previous_ss_group = ss_df.iloc[ss_indices[0] - 1]['ss_group']
-            subsequent_ss_group = ss_df.iloc[ss_indices[0] + 1]['ss_group']
-            if previous_ss_group.split('_')[0] == subsequent_ss_group.split('_')[0]:
-                ss_df.loc[ss_mask, 'ss_group'] = previous_ss_group
-                ss_df.loc[ss_df['ss_group'] == subsequent_ss_group, 'ss_group'] = previous_ss_group
-    
     # ss_domains column has the full name of each group
     ss_df['ss_domains'] = ss_df['ss_group']
     ss_df['ss_domains'] = ss_df['ss_domains'].str.replace('a_', 'alpha-helix_')

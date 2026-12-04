@@ -82,7 +82,7 @@ mkdssp --version
 
 ### Optional: TMbed for membrane-parameter estimation
 
-When `membrane_protein = true` but PDBTM has no usable entry (or the structure has no PDB ID, e.g. AlphaFold), topos can estimate TM helix spans with [TMbed](https://github.com/BernhoferM/TMbed) and a membrane frame from helix geometry. This path is controlled by `estimate_membrane_protein_parameters` (default `true`).
+When `membrane_protein = true` but PDBTM has no usable entry (or the structure has no PDB ID, e.g. AlphaFold), topos can estimate TM helix spans with [TMbed](https://github.com/BernhoferM/TMbed) and a membrane frame from helix geometry. This path is controlled by `estimate_membrane_protein_parameters` (default `true`). TMbed inside and outside spans are stored as `side1` and `side2`, with side1 meaning Inside and side2 meaning Outside. The absolute side is written to `membrane_side`.
 
 TMbed is **optional** and is **not** installed with core topos (it pulls in PyTorch and large ProtT5 weights). Install it only if you need the estimate fallback:
 
