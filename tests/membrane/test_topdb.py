@@ -73,9 +73,9 @@ def test_membrane_side_from_tmbed_regions():
     rt = pd.DataFrame(
         {
             "pdbtm_region": [
-                "inside",
+                "side1",
                 "transmembrane_helix",
-                "outside",
+                "side2",
                 "unknown",
             ]
         }
